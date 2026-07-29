@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'vitest'
 
 import {
+  appendHighAvailabilitySslParams,
   buildConnectionStringPooler,
   getSelfHostedDirectStrings,
   getSelfHostedPoolerStrings,
+  HIGH_AVAILABILITY_SSL_PARAMS,
 } from '../DatabaseSettings.utils'
 import type { DeploymentMode } from '@/hooks/misc/useDeploymentMode'
 
@@ -99,6 +101,7 @@ describe('buildConnectionStringPooler', () => {
       connectionStringsShared: sharedPlatform,
       connectionStringsDedicated: dedicatedPlatform,
       ipv4Addon: true,
+      isHighAvailability: false,
     })
 
     expect(result.transactionShared).toBe(sharedPlatform.pooler.uri)
@@ -115,6 +118,7 @@ describe('buildConnectionStringPooler', () => {
       connectionInfo,
       connectionStringsShared: sharedPlatform,
       ipv4Addon: false,
+      isHighAvailability: false,
     })
     expect(result.ipv4SupportedForDedicatedPooler).toBe(false)
     expect(result.transactionDedicated).toBeUndefined()
@@ -128,6 +132,7 @@ describe('buildConnectionStringPooler', () => {
       connectionInfo,
       connectionStringsShared: sharedPlatform,
       ipv4Addon: false,
+      isHighAvailability: false,
     })
 
     expect(result.direct).toBe(directUri)
@@ -144,6 +149,7 @@ describe('buildConnectionStringPooler', () => {
       connectionInfo: { db_host: 'supabase.example.com', db_port: 5432 },
       connectionStringsShared: sharedPlatform,
       ipv4Addon: true,
+      isHighAvailability: false,
     })
 
     expect(result.transactionShared).toBe(
@@ -167,8 +173,87 @@ describe('buildConnectionStringPooler', () => {
       connectionInfo: { db_host: 'supabase.example.com', db_port: 0 },
       connectionStringsShared: sharedPlatform,
       ipv4Addon: false,
+      isHighAvailability: false,
     })
     expect(result.sessionShared).toContain(':5432/postgres')
     expect(result.direct).toContain(':5432/postgres')
+  })
+
+  test('platform high availability: appends SSL params to every URI in the bag', () => {
+    const result = buildConnectionStringPooler({
+      deploymentMode: platform,
+      connectionInfo,
+      connectionStringsShared: sharedPlatform,
+      connectionStringsDedicated: dedicatedPlatform,
+      ipv4Addon: true,
+      isHighAvailability: true,
+    })
+
+    expect(result.direct).toBe(`${sharedPlatform.direct.uri}?${HIGH_AVAILABILITY_SSL_PARAMS}`)
+    expect(result.transactionShared).toBe(
+      `${sharedPlatform.pooler.uri}?${HIGH_AVAILABILITY_SSL_PARAMS}`
+    )
+    expect(result.sessionShared).toBe(
+      `${sharedPlatform.pooler.uri.replace('6543', '5432')}?${HIGH_AVAILABILITY_SSL_PARAMS}`
+    )
+    expect(result.transactionDedicated).toBe(
+      `${dedicatedPlatform.pooler.uri}?${HIGH_AVAILABILITY_SSL_PARAMS}`
+    )
+    expect(result.sessionDedicated).toBe(
+      `${dedicatedPlatform.pooler.uri.replace('6543', '5432')}?${HIGH_AVAILABILITY_SSL_PARAMS}`
+    )
+  })
+
+  test('platform high availability: leaves API-provided URIs that already carry the params untouched', () => {
+    const withParams = makeStrings(
+      `postgresql://postgres.proj:[YOUR-PASSWORD]@pooler.supabase.com:6543/postgres?${HIGH_AVAILABILITY_SSL_PARAMS}`,
+      'postgresql://postgres:[YOUR-PASSWORD]@db.proj.supabase.co:5432/postgres'
+    )
+    const result = buildConnectionStringPooler({
+      deploymentMode: platform,
+      connectionInfo,
+      connectionStringsShared: withParams,
+      ipv4Addon: false,
+      isHighAvailability: true,
+    })
+
+    expect(result.transactionShared).toBe(withParams.pooler.uri)
+    expect(result.direct).toBe(`${withParams.direct.uri}?${HIGH_AVAILABILITY_SSL_PARAMS}`)
+  })
+
+  test('platform high availability: dedicated slots stay undefined without a dedicated pooler', () => {
+    const result = buildConnectionStringPooler({
+      deploymentMode: platform,
+      connectionInfo,
+      connectionStringsShared: sharedPlatform,
+      ipv4Addon: false,
+      isHighAvailability: true,
+    })
+
+    expect(result.transactionDedicated).toBeUndefined()
+    expect(result.sessionDedicated).toBeUndefined()
+  })
+})
+
+describe('appendHighAvailabilitySslParams', () => {
+  test('appends with ? when the URI has no query string', () => {
+    expect(appendHighAvailabilitySslParams('postgresql://u:p@host:5432/db')).toBe(
+      `postgresql://u:p@host:5432/db?${HIGH_AVAILABILITY_SSL_PARAMS}`
+    )
+  })
+
+  test('appends with & when the URI already has a query string', () => {
+    expect(appendHighAvailabilitySslParams('postgresql://u:p@host:5432/db?options=x')).toBe(
+      `postgresql://u:p@host:5432/db?options=x&${HIGH_AVAILABILITY_SSL_PARAMS}`
+    )
+  })
+
+  test('does not double-append when sslnegotiation is already present', () => {
+    const uri = `postgresql://u:p@host:5432/db?${HIGH_AVAILABILITY_SSL_PARAMS}`
+    expect(appendHighAvailabilitySslParams(uri)).toBe(uri)
+  })
+
+  test('leaves an empty string untouched', () => {
+    expect(appendHighAvailabilitySslParams('')).toBe('')
   })
 })
